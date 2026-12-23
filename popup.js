@@ -1,310 +1,258 @@
 document.addEventListener('DOMContentLoaded', () => {
+    const amountInput = document.getElementById('amount');
     const fromCurrencySelect = document.getElementById('fromCurrency');
     const toCurrencySelect = document.getElementById('toCurrency');
-    const cardIssuerSelect = document.getElementById('cardIssuer');
-    const toggleButton = document.getElementById('toggleConversion');
-    const exchangeRateTicker = document.getElementById('exchangeRateTicker');
-    const tickerBaseValue = document.querySelector('.ticker-base');
-    const tickerConvertedValue = document.querySelector('.ticker-converted');
-    const feeManagementContainer = document.getElementById('feeManagementContainer');
-    const presetsListDiv = document.getElementById('presetsList');
-    const newFeeNameInput = document.getElementById('newFeeName');
-    const newFeeValueInput = document.getElementById('newFeeValue');
-    const addFeeButton = document.getElementById('addFeeButton');
+    const swapButton = document.getElementById('swapCurrencies');
+    const resultValue = document.getElementById('resultValue');
+    const tickerBase = document.getElementById('tickerBase');
+    const tickerConverted = document.getElementById('tickerConverted');
+    const fromCodeLabel = document.getElementById('fromCodeLabel');
+    const toCodeLabel = document.getElementById('toCodeLabel');
+    const statusLine = document.getElementById('statusLine');
+    const fromQuickCurrencies = document.getElementById('fromQuickCurrencies');
+    const toQuickCurrencies = document.getElementById('toQuickCurrencies');
+
+    const {
+        parseAmount,
+        convertAmount,
+        formatAmount,
+        toInputAmount,
+        buildCurrencyCatalog,
+    } = window.CurrencyConverter;
+
+    let currencyCatalog = {};
+    let exchangeRates = {};
+
+    const QUICK_CURRENCIES = ['USD', 'GBP', 'JPY', 'CNY', 'SGD', 'IDR'];
+
+    const FLAG_FILES = {
+        USD: 'usd', EUR: 'eur', GBP: 'gbp', CNY: 'cny', JPY: 'jpy', KRW: 'krw',
+        CAD: 'cad', AUD: 'aud', HKD: 'hkd', INR: 'inr', SGD: 'sgd', MYR: 'myr',
+        THB: 'thb', IDR: 'idr', VND: 'vnd', PHP: 'php', TWD: 'ntd', CHF: 'chf',
+        NZD: 'nzd', BRL: 'brl', RUB: 'rub', TRY: 'try', ZAR: 'zar', NOK: 'nok',
+        SEK: 'sek',
+    };
 
     function getFlagEmoji(countryCode) {
         const currencyToCountryCode = {
-            "USD": "us", "EUR": "eu", "GBP": "gb", "CNY": "cn", "KRW": "kr", "CAD": "ca",
-            "AUD": "au", "HKD": "hk", "INR": "in", "SGD": "sg", "MYR": "my", "THB": "th",
-            "IDR": "id", "VND": "vn", "PHP": "ph", "TWD": "tw", "CHF": "ch", "NZD": "nz",
-            "BRL": "br", "RUB": "ru", "TRY": "tr", "ZAR": "za", "JPY": "jp",
-            "NOK": "no", "SEK": "se"
+            USD: 'us', EUR: 'eu', GBP: 'gb', CNY: 'cn', KRW: 'kr', CAD: 'ca',
+            AUD: 'au', HKD: 'hk', INR: 'in', SGD: 'sg', MYR: 'my', THB: 'th',
+            IDR: 'id', VND: 'vn', PHP: 'ph', TWD: 'tw', CHF: 'ch', NZD: 'nz',
+            BRL: 'br', RUB: 'ru', TRY: 'tr', ZAR: 'za', JPY: 'jp',
+            NOK: 'no', SEK: 'se',
         };
         const cc = currencyToCountryCode[countryCode];
         if (!cc) return '';
-        const codePoints = cc.toUpperCase().split('').map(char => 127397 + char.charCodeAt());
+        const codePoints = cc.toUpperCase().split('').map((char) => 127397 + char.charCodeAt());
         return String.fromCodePoint(...codePoints);
     }
 
-    async function init() {
-        await Promise.all([
-            populateCurrencies(fromCurrencySelect, 'from'),
-            populateCurrencies(toCurrencySelect, 'to')
-        ]);
-        
-        const data = await chrome.storage.sync.get(['isActive', 'fromCurrency', 'toCurrency', 'cardIssuer']);
-
-        updateToggleState(data.isActive || false);
-        fromCurrencySelect.value = data.fromCurrency || 'auto';
-        toCurrencySelect.value = data.toCurrency || 'JPY';
-
-        await populateCardIssuers();
-        
-        cardIssuerSelect.value = data.cardIssuer || 'none';
-        
-        await updateTicker();
-        toggleFeeManagementView();
+    function setStatus(message, isError) {
+        statusLine.textContent = message || '';
+        statusLine.className = isError ? 'error' : '';
     }
 
-    function updateToggleState(isActive) {
-        toggleButton.textContent = isActive ? 'Conversion Enabled' : 'Conversion Disabled';
-        toggleButton.className = isActive ? 'enabled' : 'disabled';
-    }
-
-    async function toggleFeeManagementView() {
-        if (cardIssuerSelect.value === 'manage_presets') {
-            await renderPresetManagementList();
-            feeManagementContainer.style.display = 'flex';
-        } else {
-            feeManagementContainer.style.display = 'none';
+    function renderQuickCurrencies(container, selectElement) {
+        container.innerHTML = '';
+        for (const code of QUICK_CURRENCIES) {
+            if (!currencyCatalog[code]) continue;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'quick-currency';
+            button.dataset.currency = code;
+            button.textContent = `${getFlagEmoji(code)} ${code}`.trim();
+            button.addEventListener('click', () => {
+                selectElement.value = code;
+                updateQuickCurrencyState();
+                updateConversion();
+                saveSettings();
+            });
+            container.appendChild(button);
         }
     }
-    
-    async function updateTicker() {
+
+    function updateQuickCurrencyState() {
+        const pairs = [
+            [fromQuickCurrencies, fromCurrencySelect.value],
+            [toQuickCurrencies, toCurrencySelect.value],
+        ];
+        for (const [container, selected] of pairs) {
+            container.querySelectorAll('.quick-currency').forEach((button) => {
+                button.classList.toggle('active', button.dataset.currency === selected);
+            });
+        }
+    }
+
+    function populateSelect(selectElement) {
+        selectElement.innerHTML = '';
+        const codes = Object.keys(currencyCatalog).sort();
+        for (const code of codes) {
+            const option = document.createElement('option');
+            option.value = code;
+            const flag = getFlagEmoji(code);
+            option.textContent = `${code} (${currencyCatalog[code]}) ${flag}`.trim();
+            selectElement.appendChild(option);
+        }
+    }
+
+    function flagBackground(code, direction) {
+        const file = FLAG_FILES[code];
+        if (!file) {
+            return 'none';
+        }
+        const flagUrl = chrome.runtime.getURL(`flags/${file}.svg`);
+        const fade = direction === 'left'
+            ? 'linear-gradient(to left, var(--surface-color) 0%, transparent 80%)'
+            : 'linear-gradient(to right, var(--surface-color) 0%, transparent 80%)';
+        return `${fade}, url('${flagUrl}')`;
+    }
+
+    function updateTicker() {
         const fromCode = fromCurrencySelect.value;
         const toCode = toCurrencySelect.value;
+        tickerBase.style.backgroundImage = flagBackground(fromCode, 'left');
+        tickerConverted.style.backgroundImage = flagBackground(toCode, 'right');
+        fromCodeLabel.textContent = fromCode;
+        toCodeLabel.textContent = toCode;
+    }
 
-        if (fromCode === 'auto' || fromCode === toCode) {
-            exchangeRateTicker.style.display = 'none';
+    function updateConversion() {
+        const amount = parseAmount(amountInput.value);
+        const fromCode = fromCurrencySelect.value;
+        const toCode = toCurrencySelect.value;
+        const symbol = currencyCatalog[toCode] || toCode;
+
+        updateTicker();
+        updateQuickCurrencyState();
+
+        if (!Number.isFinite(amount)) {
+            resultValue.textContent = '—';
+            fitTickerText();
             return;
         }
-        exchangeRateTicker.style.display = 'flex';
 
-        const fromFlagUrl = chrome.runtime.getURL(`flags/${fromCode}.svg`);
-        const toFlagUrl = chrome.runtime.getURL(`flags/${toCode}.svg`);
-        tickerBaseValue.style.backgroundImage = `linear-gradient(to left, var(--surface-color) 0%, transparent 80%), url('${fromFlagUrl}')`;
-        tickerConvertedValue.style.backgroundImage = `linear-gradient(to right, var(--surface-color) 0%, transparent 80%), url('${toFlagUrl}')`;
+        const converted = convertAmount(amount, fromCode, toCode, exchangeRates);
+        if (converted == null) {
+            resultValue.textContent = '—';
+            fitTickerText();
+            setStatus('Exchange rates are unavailable for this pair.', true);
+            return;
+        }
 
-        tickerBaseValue.textContent = `1 ${fromCode}`;
-        tickerConvertedValue.textContent = '...';
-
-        try {
-            const { exchangeRates } = await chrome.storage.local.get('exchangeRates');
-            if (exchangeRates && exchangeRates[fromCode] && exchangeRates[toCode]) {
-                const fromRate = exchangeRates[fromCode];
-                const toRate = exchangeRates[toCode];
-                const conversionRate = toRate / fromRate;
-                tickerConvertedValue.textContent = `${conversionRate.toFixed(4)} ${toCode}`;
-            } else {
-                tickerConvertedValue.textContent = 'N/A';
-            }
-        } catch (error) {
-            console.error('Could not get rates for ticker:', error);
-            tickerConvertedValue.textContent = 'Error';
+        resultValue.textContent = `${symbol}${formatAmount(converted, toCode)}`;
+        fitTickerText();
+        if (statusLine.classList.contains('error')) {
+            setStatus('');
         }
     }
 
-    async function populateCurrencies(selectElement, type) {
-        try {
-            const response = await fetch(chrome.runtime.getURL('currencySymbols.json'));
-            const symbols = await response.json();
-            
-            if (type === 'from') {
-                selectElement.innerHTML = '<option value="auto">Auto-detect</option>';
-            } else {
-                selectElement.innerHTML = '';
-            }
-
-            const currencies = { ...symbols, "¥": "JPY" };
-
-            for (const symbol in currencies) {
-                const code = currencies[symbol];
-                const flag = getFlagEmoji(code);
-                const option = document.createElement('option');
-                option.value = code;
-                option.textContent = `${code} (${symbol}) ${flag}`;
-                selectElement.appendChild(option);
-            }
-        } catch (error) {
-            console.error('Error loading currency symbols:', error);
-        }
+    function fitTickerText() {
+        const resultLength = resultValue.textContent.length;
+        resultValue.style.fontSize = resultLength > 12 ? '14px' : resultLength > 9 ? '17px' : '22px';
+        const amountLength = amountInput.value.length;
+        amountInput.style.fontSize = amountLength > 10 ? '16px' : amountLength > 7 ? '18px' : '22px';
     }
 
-    async function populateCardIssuers() {
-        try {
-            const [feesResponse, presetsData] = await Promise.all([
-                fetch(chrome.runtime.getURL('cardFees.json')),
-                chrome.storage.sync.get('feePresets')
-            ]);
-            
-            const feesByCurrency = await feesResponse.json();
-            const customPresets = presetsData.feePresets || {};
-            const selectedToCurrency = toCurrencySelect.value;
-
-            const currentSelection = cardIssuerSelect.value;
-            cardIssuerSelect.innerHTML = '';
-
-            // Add DEFAULT fees (always shown)
-            const defaultFees = feesByCurrency.DEFAULT || {};
-            for (const issuer in defaultFees) {
-                const option = document.createElement('option');
-                option.value = issuer;
-                let text = issuer;
-                if (defaultFees[issuer] > 0) text += ` (${defaultFees[issuer]}%)`;
-                option.textContent = text;
-                cardIssuerSelect.appendChild(option);
-            }
-
-            // **THE FIX:** This now checks for ANY matching currency key, not just 'JPY'
-            if (feesByCurrency[selectedToCurrency]) {
-                const specificFees = feesByCurrency[selectedToCurrency];
-                const separator = document.createElement('option');
-                separator.disabled = true;
-                separator.textContent = `── ${selectedToCurrency} Specific Cards ──`; // Dynamic label
-                cardIssuerSelect.appendChild(separator);
-
-                for (const issuer in specificFees) {
-                    const option = document.createElement('option');
-                    option.value = issuer;
-                    option.textContent = `${issuer} (${specificFees[issuer]}%)`;
-                    cardIssuerSelect.appendChild(option);
-                }
-            }
-            
-            // Add custom presets
-            if (Object.keys(customPresets).length > 0) {
-                const separator = document.createElement('option');
-                separator.disabled = true;
-                separator.textContent = '── Custom Presets ──';
-                cardIssuerSelect.appendChild(separator);
-                
-                for (const name in customPresets) {
-                    const option = document.createElement('option');
-                    option.value = name;
-                    option.textContent = `${name} (${customPresets[name]}%)`;
-                    cardIssuerSelect.appendChild(option);
-                }
-            }
-
-            // Add the "Manage" option
-            const manageSeparator = document.createElement('option');
-            manageSeparator.disabled = true;
-            manageSeparator.textContent = '──────────';
-            cardIssuerSelect.appendChild(manageSeparator);
-            const manageOption = document.createElement('option');
-            manageOption.value = 'manage_presets';
-            manageOption.textContent = 'Manage Custom Presets...';
-            cardIssuerSelect.appendChild(manageOption);
-
-            // Restore previous selection if possible
-            if (cardIssuerSelect.querySelector(`option[value="${currentSelection}"]`)) {
-                cardIssuerSelect.value = currentSelection;
-            } else {
-                cardIssuerSelect.value = 'none';
-            }
-
-        } catch (error) {
-            console.error('Error loading fees and presets:', error);
-        }
-    }
-    
-    function saveAndNotify() {
-        const settings = {
-            isActive: toggleButton.classList.contains('enabled'),
+    function saveSettings() {
+        chrome.storage.sync.set({
             fromCurrency: fromCurrencySelect.value,
             toCurrency: toCurrencySelect.value,
-            cardIssuer: cardIssuerSelect.value,
-        };
-        chrome.storage.sync.set(settings);
-        notifyContentScript('updateSettings', settings);
-    }
-
-    function notifyContentScript(action, data) {
-        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-            if (tabs[0] && tabs[0].id) {
-                chrome.tabs.sendMessage(tabs[0].id, { action, ...data }).catch(e => console.log("Error sending message:", e));
-            }
+            amount: amountInput.value,
         });
     }
 
-    async function renderPresetManagementList() {
-        const { feePresets } = await chrome.storage.sync.get('feePresets');
-        presetsListDiv.innerHTML = '';
-
-        if (feePresets && Object.keys(feePresets).length > 0) {
-            for (const name in feePresets) {
-                const presetItem = document.createElement('div');
-                presetItem.className = 'preset-item';
-                
-                const textSpan = document.createElement('span');
-                textSpan.textContent = `${name} (${feePresets[name]}%)`;
-                
-                const deleteButton = document.createElement('button');
-                deleteButton.className = 'delete-preset';
-                deleteButton.textContent = 'X';
-                deleteButton.onclick = () => deletePreset(name);
-                
-                presetItem.appendChild(textSpan);
-                presetItem.appendChild(deleteButton);
-                presetsListDiv.appendChild(presetItem);
+    async function loadRates() {
+        try {
+            const response = await fetch('https://open.er-api.com/v6/latest/USD');
+            const data = await response.json();
+            if (!data || !data.rates) {
+                throw new Error('Invalid rate payload');
             }
-        } else {
-            presetsListDiv.textContent = 'No custom presets saved.';
+            exchangeRates = data.rates;
+            await chrome.storage.local.set({
+                exchangeRates,
+                rateTimestamp: Date.now(),
+            });
+            setStatus('');
+        } catch (error) {
+            console.error('Error fetching exchange rates:', error);
+            const cached = await chrome.storage.local.get(['exchangeRates', 'rateTimestamp']);
+            if (cached.exchangeRates) {
+                exchangeRates = cached.exchangeRates;
+                const when = cached.rateTimestamp
+                    ? new Date(cached.rateTimestamp).toLocaleString()
+                    : 'an earlier session';
+                setStatus(`Using cached rates from ${when}.`);
+            } else {
+                setStatus('Could not load exchange rates.', true);
+            }
         }
     }
-    
-    async function addNewFee() {
-        const name = newFeeNameInput.value.trim();
-        const value = parseFloat(newFeeValueInput.value);
-        if (!name || isNaN(value)) {
-            alert('Please enter a valid preset name and fee value.');
+
+    async function init() {
+        try {
+            const response = await fetch(chrome.runtime.getURL('currencySymbols.json'));
+            const symbols = await response.json();
+            currencyCatalog = buildCurrencyCatalog(symbols);
+        } catch (error) {
+            console.error('Error loading currency symbols:', error);
+            setStatus('Could not load the currency list.', true);
             return;
         }
 
-        const { feePresets } = await chrome.storage.sync.get('feePresets');
-        const presets = feePresets || {};
-        presets[name] = value;
-        
-        await chrome.storage.sync.set({ feePresets: presets });
-        
-        newFeeNameInput.value = '';
-        newFeeValueInput.value = '';
-        
-        await populateCardIssuers();
-        cardIssuerSelect.value = name;
-        await toggleFeeManagementView();
-        saveAndNotify();
+        populateSelect(fromCurrencySelect);
+        populateSelect(toCurrencySelect);
+        renderQuickCurrencies(fromQuickCurrencies, fromCurrencySelect);
+        renderQuickCurrencies(toQuickCurrencies, toCurrencySelect);
+
+        const saved = await chrome.storage.sync.get(['fromCurrency', 'toCurrency', 'amount']);
+        fromCurrencySelect.value = saved.fromCurrency && currencyCatalog[saved.fromCurrency]
+            ? saved.fromCurrency
+            : 'USD';
+        toCurrencySelect.value = saved.toCurrency && currencyCatalog[saved.toCurrency]
+            ? saved.toCurrency
+            : 'JPY';
+        amountInput.value = saved.amount != null && saved.amount !== '' ? saved.amount : '1';
+
+        await loadRates();
+        updateConversion();
+        amountInput.focus();
+        amountInput.select();
     }
 
-    async function deletePreset(nameToDelete) {
-        const { feePresets } = await chrome.storage.sync.get('feePresets');
-        if (feePresets && feePresets[nameToDelete]) {
-            delete feePresets[nameToDelete];
-            await chrome.storage.sync.set({ feePresets });
-            
-            await populateCardIssuers();
-            cardIssuerSelect.value = 'none';
-            await renderPresetManagementList();
-            saveAndNotify();
-        }
-    }
-
-    toggleButton.addEventListener('click', () => {
-        const isActive = !toggleButton.classList.contains('enabled');
-        updateToggleState(isActive);
-        notifyContentScript('toggleConversion', { isActive });
-        saveAndNotify();
+    amountInput.addEventListener('input', () => {
+        updateConversion();
+        saveSettings();
     });
 
     fromCurrencySelect.addEventListener('change', () => {
-        updateTicker();
-        saveAndNotify();
+        updateConversion();
+        saveSettings();
     });
 
-    toCurrencySelect.addEventListener('change', async () => {
-        await populateCardIssuers();
-        updateTicker();
-        saveAndNotify();
+    toCurrencySelect.addEventListener('change', () => {
+        updateConversion();
+        saveSettings();
     });
 
-    cardIssuerSelect.addEventListener('change', () => {
-        toggleFeeManagementView();
-        if (cardIssuerSelect.value !== 'manage_presets') {
-            saveAndNotify();
+    swapButton.addEventListener('click', () => {
+        const previousFrom = fromCurrencySelect.value;
+        fromCurrencySelect.value = toCurrencySelect.value;
+        toCurrencySelect.value = previousFrom;
+
+        const converted = convertAmount(
+            parseAmount(amountInput.value),
+            toCurrencySelect.value,
+            fromCurrencySelect.value,
+            exchangeRates
+        );
+        if (converted != null) {
+            amountInput.value = toInputAmount(converted, fromCurrencySelect.value);
         }
-    });
 
-    addFeeButton.addEventListener('click', addNewFee);
+        updateConversion();
+        saveSettings();
+    });
 
     init();
 });
